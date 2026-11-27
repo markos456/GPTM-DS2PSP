@@ -1,0 +1,113 @@
+# Build Mine-DS for Sony PSP via devkitPro / pspsdk.
+#
+# This workflow is meant to be added to a fork of
+# https://github.com/MatthewScholefield/mine-ds
+#
+# It installs devkitPro with the PSP toolchain (devkitPSP + pspsdk),
+# applies the libnds -> pspsdk compatibility shim from this portkit,
+# and attempts to build a minimal subset of Mine-DS as an EBOOT.PBP.
+#
+# As more source files are ported, expand the SOURCES list in
+# Makefile.psp and remove items from the `still_broken` list below.
+
+name: Build PSP (devkitPro)
+
+on:
+  push:
+    branches: [ master, psp-port ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+env:
+  DEVKITPRO: /opt/devkitpro
+  DEVKITPSP: /opt/devkitpro/devkitPSP
+  PSPSDK: /opt/devkitpro/pspsdk
+
+jobs:
+  build-psp:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest  # base image with devkitPro pacman
+      # We install devkitPSP separately below — devkitpro/devkitppc has
+      # the pacman setup ready, devkitPSP is just one package install
+      # away and keeps the image size manageable.
+    steps:
+      - name: Install devkitPSP / pspsdk
+        run: |
+          echo "Using devkitPro at $DEVKITPRO"
+          ls /opt/devkitpro || true
+          # The official devkitpro/devkitppc image ships dkp-pacman.
+          # devkitPSP lives in the "gba-dev" group of packages; install
+          # the PSP-specific subset.
+          dkp-pacman -Syu --noconfirm || sudo pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm --needed devkitPSP psp-libmikmod psp-zlib psp-libpng || \
+            sudo pacman -S --noconfirm --needed devkitPSP
+          echo "DEVKITPRO=/opt/devkitpro" >> $GITHUB_ENV
+          echo "DEVKITPSP=/opt/devkitpro/devkitPSP" >> $GITHUB_ENV
+          echo "PSPSDK=/opt/devkitpro/pspsdk" >> $GITHUB_ENV
+
+      - name: Check out Mine-DS upstream
+        uses: actions/checkout@v4
+        with:
+          repository: MatthewScholefield/mine-ds
+          path: mine-ds
+
+      - name: Check out portkit
+        uses: actions/checkout@v4
+        with:
+          path: portkit
+
+      - name: Apply portkit shim to Mine-DS source
+        run: |
+          # Drop the compat header where Mine-DS includes expect it.
+          cp -r portkit/psp_compat mine-ds/
+          # Patch the entry point to route through PSP main loop.
+          cp portkit/source_patches/main_psp.cpp mine-ds/source/main_psp.cpp || true
+          # Copy the PSP build file alongside Meson.
+          cp portkit/Makefile.psp mine-ds/
+          ls mine-ds/psp_compat/
+
+      - name: Build a minimal PSP hello binary (smoke test)
+        working-directory: mine-ds
+        run: |
+          export PATH="$DEVKITPSP/bin:$PATH"
+          make -f Makefile.psp smoke
+
+      - name: Build the Mine-DS PSP target (incremental)
+        working-directory: mine-ds
+        run: |
+          export PATH="$DEVKITPSP/bin:$PATH"
+          make -f Makefile.psp all
+          ls -la build_psp/ || true
+
+      - name: Package EBOOT.PBP and build artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          if [ -f mine-ds/build_psp/EBOOT.PBP ]; then
+            cp mine-ds/build_psp/EBOOT.PBP artifacts/
+          fi
+          cp -r mine-ds/build_psp/* artifacts/ 2>/dev/null || true
+          cp portkit/docs/PORT_PLAN.md artifacts/
+          tar -czf artifacts/build_logs.tar.gz mine-ds/build_psp 2>/dev/null || true
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mine-ds-psp-build
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Report still-broken sources
+        if: always()
+        run: |
+          echo "::notice::Files that did not compile under PSP this run are listed below."
+          echo "::notice::Move them to the SOURCES list in Makefile.psp as you port each one."
+          ls mine-ds/source/*.cpp | sed 's|mine-ds/source/||' | sort > /tmp/all_sources.txt
+          ls mine-ds/build_psp/*.o 2>/dev/null | sed 's|mine-ds/build_psp/||;s|\.o$|.cpp|' | sort > /tmp/built.txt
+          comm -23 /tmp/all_sources.txt /tmp/built.txt > /tmp/still_broken.txt || true
+          echo "Still broken (not compiled this run):"
+          cat /tmp/still_broken.txt || true
