@@ -1,10 +1,4 @@
-# Build Mine-DS for Sony PSP via devkitPro / devkitPSP.
-#
-# This workflow lives in the portkit repo (which contains psp_compat/,
-# source_patches/, Makefile). At build time it also clones the upstream
-# Mine-DS source and applies the shim to it, then compiles under
-# devkitPSP.
-
+# Build Mine-DS for Sony PSP with the official PSPDEV toolchain.
 name: Build PSP
 
 on:
@@ -27,65 +21,51 @@ jobs:
           repository: MatthewScholefield/mine-ds
           path: mine-ds
 
-      - name: Install devkitPro with devkitPSP
-        run: |
-          set -eux
-          sudo apt-get update -y
-          sudo apt-get install -y wget bzip2 xz-utils make
-          wget -q -O /tmp/dkp-setup.sh \
-            https://apt.devkitpro.org/install-devkitpro.sh
-          sudo bash /tmp/dkp-setup.sh
-          sudo dkp-pacman -Syu --noconfirm --needed devkitPSP
-          ls /opt/devkitpro
-          ls /opt/devkitpro/devkitPSP/bin | head
-
-      - name: Add devkitPro to PATH
-        run: |
-          echo "/opt/devkitpro/devkitPSP/bin" >> $GITHUB_PATH
-          echo "/opt/devkitpro/pspsdk/bin"   >> $GITHUB_PATH
-          echo "DEVKITPRO=/opt/devkitpro"    >> $GITHUB_ENV
-          echo "DEVKITPSP=/opt/devkitpro/devkitPSP" >> $GITHUB_ENV
-          echo "PSPSDK=/opt/devkitpro/pspsdk"       >> $GITHUB_ENV
-
-      - name: Verify toolchain
-        run: |
-          which mipsallegrex-elf-gcc
-          mipsallegrex-elf-gcc --version | head -1
-
       - name: Apply portkit to Mine-DS source tree
         run: |
           cp -r psp_compat mine-ds/
           cp -r source_patches mine-ds/
-          cp Makefile mine-ds/Makefile.psp
-          find mine-ds/source -name '*.cpp' -o -name '*.h' | \
-            xargs sed -i 's|#include <nds.h>|#include "libnds_compat.h"|g'
-          ls mine-ds/psp_compat/
-          ls mine-ds/source_patches/
+          cp Makefile.psp mine-ds/Makefile.psp
+          find mine-ds/source -type f \( -name '*.cpp' -o -name '*.h' \) -print0 |
+            xargs -0 sed -i 's|#include <nds.h>|#include "libnds_compat.h"|g'
 
-      - name: Build smoke binary (toolchain sanity check)
-        working-directory: mine-ds
+      - name: Build with official PSPDEV container
         run: |
-          export PATH="/opt/devkitpro/devkitPSP/bin:/opt/devkitpro/pspsdk/bin:$PATH"
-          make -f Makefile.psp smoke
-          ls -la build_psp/
-          file build_psp/smoke.elf
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/mine-ds \
+            pspdev/pspdev:latest sh -lc '
+              set -eu
+              export PSPDEV=/usr/local/pspdev
+              export PATH="$PSPDEV/bin:$PATH"
 
-      - name: Attempt full Mine-DS build (best-effort)
-        working-directory: mine-ds
-        run: |
-          export PATH="/opt/devkitpro/devkitPSP/bin:/opt/devkitpro/pspsdk/bin:$PATH"
-          make -f Makefile.psp all || true
-          echo "Objects built:"
-          ls build_psp/*.o 2>/dev/null | wc -l
-          ls build_psp/*.o 2>/dev/null | head -20 || true
+              echo "PSPDEV=$PSPDEV"
+              command -v psp-gcc
+              psp-gcc --version | head -1
+              psp-config --pspsdk-path
 
-      - name: Package artifacts
+              mkdir -p /workspace/artifacts
+              make -f Makefile.psp clean
+              make -f Makefile.psp smoke
+              cp EBOOT.PBP /workspace/artifacts/Mine-DS-smoke.EBOOT.PBP
+              cp build_psp/smoke.elf /workspace/artifacts/smoke.elf
+
+              # The smoke binary is the required CI check. The full game
+              # build is exploratory while NDS APIs and rendering are ported.
+              make -f Makefile.psp clean
+              if make -f Makefile.psp all; then
+                cp EBOOT.PBP /workspace/artifacts/Mine-DS.EBOOT.PBP
+                cp build_psp/mineds.elf /workspace/artifacts/mineds.elf
+              else
+                echo "Full Mine-DS build is not complete yet; smoke artifact is retained."
+              fi
+            '
+
+      - name: Package build notes
         if: always()
         run: |
           mkdir -p artifacts
-          cp mine-ds/build_psp/smoke.elf  artifacts/ 2>/dev/null || true
-          cp mine-ds/build_psp/mineds.elf artifacts/ 2>/dev/null || true
-          cp docs/PORT_PLAN.md            artifacts/ 2>/dev/null || true
+          cp docs/PORT_PLAN.md artifacts/ 2>/dev/null || true
           ls -la artifacts/
 
       - name: Upload artifacts
