@@ -1,0 +1,10 @@
+Replace these files in markos456/GPTM-DS2PSP on the main branch:
+  .github/workflows/build-psp.yml
+  Makefile.psp
+  README.md
+  docs/CI_SETUP.md
+  docs/PORT_PLAN.md
+
+Then commit and push. The workflow now uses the official PSPDEV container instead of the obsolete devkitPro/devkitPSP install step.
+The smoke artifact is the required check; the full Mine-DS build remains best-effort and is not yet a playable port.
+Note: these files have not been run through GitHub Actions from this chat.
